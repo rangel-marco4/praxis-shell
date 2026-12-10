@@ -15,45 +15,39 @@ void lexer_free(token_list_t *list)
   // free each individual token string first so we do NOT LEAK heap blocks
   for (size_t i = 0; i < list->count; i++)
   {
-    free(list->tokens[i]);
+    free(list->tokens[i]); // every individual word's memory is released
   }
   // once all individual tokens are free, free the array of char* pointers itself
   // then zero fields to prevent stale reuse
-  free(list->tokens);
+  free(list->tokens); // release the array that holds the char* pointers
   list->tokens = NULL;
   list->count = 0;
 }
 
-
-// Copies [start, start + len) into a new heap string and appends it to list->tokens
-static int append_token(token_list_t *list, const char *start, size_t len)
+// Helper function to append one byte to a growable token buffer;
+// returns 0 on success, -1 on OOM
+static int buf_push(char **buf, size_t *len, size_t *cap, char ch)
 {
-  // allocate len bytes for characters plus 1 byte for the C string null terminator '\0'
-  char *copy = malloc(len + 1);
-  if (!copy) return -1; // Out of memory: nothing allocated yet, safe to return failure
-
-  memcpy(copy, start, len);
-  copy[len] = '\0'; // here we <explicitly> terminate because memcpy does NOT add '\0'
-
-
-  // We need to grow the dynamic pointer array by ONE slot. Keep the old pointer
-  // until realloc succeeds
-  char **grown = realloc(list->tokens, (list->count + 1) * sizeof(*grown));
-  if (!grown) 
+  // Reserve +1 byte slot so caller can always write '\0' at (*buf)[*len]
+  if (*len + 1 >= *cap)
   {
-    // Free 'copy' here because it is not yet stored in list->tokens for lexer_free to find
-    free(copy); 
-    return -1;
+    size_t next_cap = (*cap == 0) ? 32 : (*cap * 2);
+    char *grown = realloc(*buf, next_cap);
+    if (!grown)
+    {
+      return -1;
+    }
+    *buf = grown;
+    *cap = next_cap;
   }
 
-  // Commit the resized array and store the new token at the old count index
-  list->tokens = grown;
-  list->tokens[list->count] = copy;
-  list->count += 1;
+  (*buf)[(*len)++] = ch;
   return 0;
 }
 
 // Scans 'line' and populates 'out' with heap-allocated tokens
+// lexer_tokenize only READS the line which is why it is const,
+// and splits the string into tokens and puts them into a token_list_t
 int lexer_tokenize(const char *line, token_list_t *out)
 {
   if (!line || !out) return -1;
@@ -76,21 +70,86 @@ int lexer_tokenize(const char *line, token_list_t *out)
       break; // Reached the end of line after trailing whitespace
     }
 
-    // TODO: Handle single/double quotes and fail on unclosed quotes
-    const char *start = p; // Mark where this token begins
-    while (*p != '\0' && !isspace((unsigned char)*p))
+    // Handle single/double/unterminated quotes
+    char *buff= NULL; // utilize a helper buffer
+    size_t len = 0;
+    size_t cap = 0;
+    char quote = 0; // 0: unquoted, '\'': single quote, '"': double quote
+
+    // Scan the characters until unquoted whitespace or EOL
+    while (*p != '\0')
     {
-      ++p;
+      char c = *p; // create temp char to use, set it to pointer *p
+
+      // if we hit a single or double quote
+      if (c == '\'' || c == '"')
+      {
+        if (quote == 0) 
+        {
+          quote = c; // enter quote mode without storing opening quote 
+        } 
+        else if (quote == c)
+        {
+          quote = 0; // exit quote mode without storing closing quote
+        }
+        else 
+        {
+          // opposite quote inside active quote is treated as literal text
+          if (buf_push(&buff, &len, &cap, c) != 0)
+          {
+            free(buff);
+            lexer_free(out);
+            return -1;
+          } 
+        }
+        ++p;
+      }
+      else if(quote == 0 && isspace((unsigned char)c))
+      {
+        break; // unquoted whitespace ends the current token
+      }
+      else
+      {
+        // normal character or whitespace inside active quotes
+        if (buf_push(&buff, &len, &cap, c) != 0)
+        {
+          free(buff);
+          lexer_free(out);
+          return -1;
+        }
+        ++p;
+      }
     }
 
-    // Pointer subtraction gives the exact number of bytes in this token
-    size_t len = (size_t)(p - start);
-    if (append_token(out, start, len) != 0)
+    // Handle unclosed quotes
+    if (quote != 0)
     {
-      // Clean up any tokens appended earlier in this call so no memory leaks on error
+      free(buff);
       lexer_free(out);
       return -1;
     }
+
+    // Null-terminate the assembled token string
+    if (buf_push(&buff, &len, &cap, '\0') != 0)
+    {
+      free(buff);
+      lexer_free(out);
+      return -1;
+    }
+
+    // Transfer ownership of 'buff' directly into out->tokens
+    char **grown = realloc(out->tokens, (out->count + 1) * sizeof(*grown));
+    if (!grown)
+    {
+      free(buff);
+      lexer_free(out);
+      return -1;
+    }
+
+    out->tokens = grown;
+    out->tokens[out->count] = buff;
+    out->count += 1;
+
   }
 
   return 0;

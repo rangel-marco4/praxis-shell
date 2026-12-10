@@ -4,8 +4,8 @@
 #include <stddef.h>
 
 typedef struct {
-    char **tokens;
-    size_t count;
+    char **tokens; // dynamically allocated array of string pointers
+    size_t count; // how many tokens are found
 } token_list_t;
 
 /* Splits a line into heap-allocated tokens separated by unquoted whitespace.
