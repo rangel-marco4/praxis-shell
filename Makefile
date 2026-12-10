@@ -6,7 +6,10 @@ TARGET := praxis-shell
 SRCS := src/main.c src/lexer.c
 OBJS := $(SRCS:.c=.o)
 
-.PHONY: all asan clean
+TEST_TARGET := tests/test_lexer
+TEST_SRCS := tests/test_lexer.c src/lexer.c
+
+.PHONY: all asan clean test
 
 all: $(TARGET)
 
@@ -20,4 +23,11 @@ src/%.o: src/%.c include/lexer.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f $(OBJS) $(TARGET)
+	rm -f $(OBJS) $(TARGET) $(TEST_TARGET)
+
+test: CFLAGS += $(ASAN_FLAGS)
+test: $(TEST_TARGET)
+	./$(TEST_TARGET)
+
+$(TEST_TARGET): $(TEST_SRCS) include/lexer.h
+	$(CC) $(CFLAGS) -o $@ $(TEST_SRCS)
